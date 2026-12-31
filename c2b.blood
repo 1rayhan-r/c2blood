@@ -20,7 +20,9 @@ struct StructDef { name: str, fields: Vec<FieldDef> }
 
 struct Alias { name: str, ty: str }
 
-struct Ctx { toks: Vec<str>, i: u64, out: std.bytes.Bytes, last: str, structs: Vec<StructDef>, aliases: Vec<Alias> }
+struct EnumDef { name: str, first: str, consts: Vec<str> }
+
+struct Ctx { toks: Vec<str>, i: u64, out: std.bytes.Bytes, last: str, structs: Vec<StructDef>, aliases: Vec<Alias>, enums: Vec<EnumDef> }
 
 fn find_struct(ss: Vec<StructDef>, name: str) -> i64 {
     let out: i64 = 0 - 1
@@ -33,6 +35,46 @@ fn find_struct(ss: Vec<StructDef>, name: str) -> i64 {
 }
 
 fn is_struct_name(ss: Vec<StructDef>, name: str) -> bool { find_struct(ss, name) >= 0 }
+
+fn find_enum(es: Vec<EnumDef>, name: str) -> i64 {
+    let out: i64 = 0 - 1
+    let idx: u64 = 0
+    for e in es {
+        if out < 0 && e.name == name { out = idx.to_i64() }
+        idx += 1
+    }
+    out
+}
+
+fn is_enum_name(es: Vec<EnumDef>, name: str) -> bool { find_enum(es, name) >= 0 }
+
+/// Index of the enum whose constants include `ident`, or -1.
+fn find_const(es: Vec<EnumDef>, ident: str) -> i64 {
+    let out: i64 = 0 - 1
+    let idx: u64 = 0
+    for e in es {
+        if out < 0 {
+            for k in e.consts { if k == ident { out = idx.to_i64() } }
+        }
+        idx += 1
+    }
+    out
+}
+
+fn bytes_str_owned(move b: std.bytes.Bytes) -> str {
+    try { b.into_str()? } catch { _ => "?" }
+}
+
+/// Rewrites a bare C enum constant `RED` to `Color.RED`; other identifiers pass through.
+fn rewrite_ident(c: Ctx, t: str) -> str {
+    let ei = find_const(c.enums, t)
+    if ei < 0 { return t.clone() }
+    let b = std.bytes.Bytes.new()
+    b.push_str(c.enums[ei.to_u64()].name.clone())
+    b.push_byte('.')
+    b.push_str(t.clone())
+    bytes_str_owned(move b)
+}
 
 fn find_alias(aa: Vec<Alias>, name: str) -> i64 {
     let out: i64 = 0 - 1
@@ -179,7 +221,7 @@ fn read_type(mut c: Ctx) -> str fails { CError } {
         let t0 = c.toks[c.i].clone()
         let ai = find_alias(c.aliases, t0)
         if ai >= 0 { c.i += 1; return c.aliases[ai.to_u64()].ty.clone() }
-        if is_struct_name(c.structs, t0) { c.i += 1; return t0 }
+        if is_struct_name(c.structs, t0) || is_enum_name(c.enums, t0) { c.i += 1; return t0 }
     }
     let is_unsigned: bool = false
     let longs: u64 = 0
@@ -260,9 +302,10 @@ fn emit_expr(mut c: Ctx, stop: str) fails { CError } {
             c.last = n
             first = false
         } else {
-            if !first && c.last != "(" && c.last != "" && c.last != "." && t != "." { c.out.push_byte(' ') }
-            c.out.push_str(t)
-            c.last = t
+            let w = rewrite_ident(c, t.clone())
+            if !first && c.last != "(" && c.last != "" && c.last != "." && w != "." { c.out.push_byte(' ') }
+            c.out.push_str(w.clone())
+            c.last = w
             first = false
         }
     }
@@ -278,6 +321,18 @@ fn emit_block(mut c: Ctx, level: u64) fails { CError } {
     expect(mut c, "}")?
 }
 
+fn parse_small(t: str) -> u64 fails { CError } {
+    if t.len() == 0 || t.len() > 3 { fail CError.Unexpected { tok: t.clone() } }
+    let v: u64 = 0
+    for i in 0..t.len() {
+        let ch = t.byte(i)
+        if ch < '0' || ch > '9' { fail CError.Unexpected { tok: t.clone() } }
+        v = v * 10 + std.i64.to_u64(std.u8.to_i64(ch) - 48)
+    }
+    if v == 0 || v > 256 { fail CError.Unexpected { tok: t.clone() } }
+    v
+}
+
 fn emit_decl(mut c: Ctx, level: u64) fails { CError } {
     indent(mut c, level)
     put(mut c, "let ")
@@ -286,6 +341,11 @@ fn emit_decl(mut c: Ctx, level: u64) fails { CError } {
         let stn = take(mut c)?
         if !is_struct_name(c.structs, stn) { fail CError.UnsupportedType { tok: stn } }
         stn
+    } else if is_at(c, "enum") {
+        c.i += 1
+        let enn = take(mut c)?
+        if !is_enum_name(c.enums, enn) { fail CError.UnsupportedType { tok: enn } }
+        enn
     } else {
         read_type(mut c)?
     }
@@ -293,6 +353,26 @@ fn emit_decl(mut c: Ctx, level: u64) fails { CError } {
     if c.i >= c.toks.len() { fail CError.Unexpected { tok: "eof" } }
     let name = take(mut c)?
     put(mut c, name)
+    if is_at(c, "[") {
+        c.i += 1
+        if c.i >= c.toks.len() { fail CError.Unexpected { tok: "eof" } }
+        let n = parse_small(take(mut c)?)?
+        expect(mut c, "]")?
+        if is_at(c, "=") { fail CError.Pointer }
+        expect(mut c, ";")?
+        put(mut c, ": [")
+        put(mut c, ty.clone())
+        put(mut c, "; ")
+        put(mut c, std.text.show(n))
+        put(mut c, "] = [")
+        for k in 0..n {
+            if k > 0 { put(mut c, ", ") }
+            put(mut c, zero_of(ty.clone()))
+        }
+        put(mut c, "]")
+        newline(mut c)
+        return
+    }
     put(mut c, ": ")
     put(mut c, ty.clone())
     if is_at(c, "=") {
@@ -310,6 +390,14 @@ fn emit_decl(mut c: Ctx, level: u64) fails { CError } {
 
 /// Blood literal that zero-initialises a struct (or `0` for primitives).
 fn zero_value(c: Ctx, ty: str) -> str {
+    let ei = find_enum(c.enums, ty)
+    if ei >= 0 {
+        let b = std.bytes.Bytes.new()
+        b.push_str(ty.clone())
+        b.push_byte('.')
+        b.push_str(c.enums[ei.to_u64()].first.clone())
+        return bytes_str_owned(move b)
+    }
     let si = find_struct(c.structs, ty)
     if si < 0 { return zero_of(ty) }
     let b = std.bytes.Bytes.new()
@@ -337,14 +425,34 @@ fn emit_if(mut c: Ctx, level: u64) fails { CError } {
     expect(mut c, ")")?
     put(mut c, " {")
     newline(mut c)
-    if is_at(c, "{") { emit_block(mut c, level + 1)? } else { emit_stmt(mut c, level + 1)? }
+    if is_at(c, "{") {
+        c.i += 1
+        loop {
+            if is_at(c, "}") { break }
+            emit_stmt(mut c, level + 1)?
+        }
+        expect(mut c, "}")?
+    } else {
+        emit_stmt(mut c, level + 1)?
+    }
     indent(mut c, level)
     put(mut c, "}")
     if is_at(c, "else") {
         c.i += 1
         put(mut c, " else {")
         newline(mut c)
-        if is_at(c, "if") { emit_if(mut c, level + 1)? } else if is_at(c, "{") { emit_block(mut c, level + 1)? } else { emit_stmt(mut c, level + 1)? }
+        if is_at(c, "if") {
+            emit_if(mut c, level + 1)?
+        } else if is_at(c, "{") {
+            c.i += 1
+            loop {
+                if is_at(c, "}") { break }
+                emit_stmt(mut c, level + 1)?
+            }
+            expect(mut c, "}")?
+        } else {
+            emit_stmt(mut c, level + 1)?
+        }
         indent(mut c, level)
         put(mut c, "}")
     }
@@ -452,7 +560,7 @@ fn emit_stmt(mut c: Ctx, level: u64) fails { CError } {
         newline(mut c)
         return
     }
-    if starts_type(c) || is_storage(c) || is_at(c, "struct") {
+    if starts_type(c) || is_storage(c) || is_at(c, "struct") || is_at(c, "enum") {
         emit_decl(mut c, level)?
         return
     }
@@ -474,6 +582,11 @@ fn emit_fn(mut c: Ctx) fails { CError } {
         let stn = take(mut c)?
         if !is_struct_name(c.structs, stn) { fail CError.UnsupportedType { tok: stn } }
         stn
+    } else if is_at(c, "enum") {
+        c.i += 1
+        let enn = take(mut c)?
+        if !is_enum_name(c.enums, enn) { fail CError.UnsupportedType { tok: enn } }
+        enn
     } else {
         read_type(mut c)?
     }
@@ -497,6 +610,11 @@ fn emit_fn(mut c: Ctx) fails { CError } {
                 let stn = take(mut c)?
                 if !is_struct_name(c.structs, stn) { fail CError.UnsupportedType { tok: stn } }
                 stn
+            } else if is_at(c, "enum") {
+                c.i += 1
+                let enn = take(mut c)?
+                if !is_enum_name(c.enums, enn) { fail CError.UnsupportedType { tok: enn } }
+                enn
             } else {
                 read_type(mut c)?
             }
@@ -567,6 +685,45 @@ fn is_struct_def(c: Ctx) -> bool {
     }
 }
 
+fn is_enum_def(c: Ctx) -> bool {
+    if c.i + 2 < c.toks.len() {
+        c.toks[c.i] == "enum" && c.toks[c.i + 2] == "{"
+    } else {
+        false
+    }
+}
+
+fn emit_enum(mut c: Ctx) fails { CError } {
+    c.i += 1
+    let name = take(mut c)?
+    expect(mut c, "{")?
+    let consts: Vec<str> = []
+    loop {
+        if is_at(c, "}") { break }
+        if is_at(c, ",") { c.i += 1 } else {
+            let cn = take(mut c)?
+            if is_at(c, "=") { fail CError.UnsupportedType { tok: cn } }
+            consts.push(cn)
+        }
+    }
+    expect(mut c, "}")?
+    if is_at(c, ";") { c.i += 1 }
+    if consts.len() == 0 { fail CError.UnsupportedType { tok: name } }
+    put(mut c, "pub enum ")
+    put(mut c, name.clone())
+    put(mut c, " { ")
+    let first: bool = true
+    for k in consts {
+        if !first { put(mut c, ", ") }
+        put(mut c, k.clone())
+        first = false
+    }
+    put(mut c, " }")
+    newline(mut c)
+    newline(mut c)
+    c.enums.push(EnumDef { name: name, first: consts[0].clone(), consts: consts })
+}
+
 fn emit_struct(mut c: Ctx) fails { CError } {
     c.i += 1
     let name = take(mut c)?
@@ -605,10 +762,10 @@ fn emit_typedef(mut c: Ctx) fails { CError } {
 /// Translates C source text into Blood source text.
 pub fn translate(src: str) -> str fails { CError } {
     let toks = lex(src)?
-    let ctx = Ctx { toks: toks, i: 0, out: std.bytes.Bytes.new(), last: "", structs: [], aliases: [] }
+    let ctx = Ctx { toks: toks, i: 0, out: std.bytes.Bytes.new(), last: "", structs: [], aliases: [], enums: [] }
     loop {
         if ctx.i >= ctx.toks.len() { break }
-        if is_struct_def(ctx) { emit_struct(mut ctx)? } else if is_at(ctx, "typedef") { emit_typedef(mut ctx)? } else { emit_fn(mut ctx)? }
+        if is_struct_def(ctx) { emit_struct(mut ctx)? } else if is_enum_def(ctx) { emit_enum(mut ctx)? } else if is_at(ctx, "typedef") { emit_typedef(mut ctx)? } else { emit_fn(mut ctx)? }
     }
     try { ctx.out.into_str()? } catch { _ => "" }
 }

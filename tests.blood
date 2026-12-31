@@ -97,3 +97,26 @@ test "break is translated" {
     assert has(out, "break")
     assert has(out, "if n == 3 {")
 }
+
+test "enum definition and constants" {
+    let out = translate("enum Color { RED, GREEN, BLUE };")?
+    assert out == "pub enum Color { RED, GREEN, BLUE }\n\n"
+}
+
+test "enum params, returns, locals and constant rewriting" {
+    let out = translate("enum Color { RED, GREEN };\nenum Color pick(enum Color c) { enum Color e; e = c; if (c == RED) { return GREEN; } return e; }")?
+    assert has(out, "pub fn pick(c: Color) -> Color {")
+    assert has(out, "let e: Color = Color.RED")
+    assert has(out, "if c == Color.RED {")
+    assert has(out, "return Color.GREEN")
+}
+
+test "arrays become fixed arrays with zero fill" {
+    let out = translate("int f(void) { int a[4]; return 0; }")?
+    assert has(out, "let a: [i32; 4] = [0, 0, 0, 0]")
+    let out2 = translate("double g(void) { double b[2]; return 0.0; }")?
+    assert has(out2, "let b: [f64; 2] = [0.0, 0.0]")
+    assert !accepts("int f(void) { int a[300]; return 0; }")
+    assert !accepts("int f(void) { int a[0]; return 0; }")
+    assert !accepts("enum E { A = 1 };")
+}

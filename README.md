@@ -17,6 +17,12 @@ Supported today:
   locals (`struct Point p;` → `let p: Point = Point { x: 0, y: 0 }`)
 - `typedef` aliases (`typedef int myint;`, `typedef struct { ... } Pair;`, `typedef struct S Name;`) — expanded at translation time
 - `break;` inside `while`/`for`
+- `enum Name { A, B, C };` → `pub enum Name { A, B, C }`; enum-typed params, returns and
+  locals (`enum Color c;` → `let c: Color = Color.RED`); bare constants in expressions
+  are rewritten (`if (c == RED)` → `if c == Color.RED`, `return GREEN` → `return Color.GREEN`);
+  explicit enum values (`A = 1`) are rejected
+- fixed-size arrays as locals: `int a[4];` → `let a: [i32; 4] = [0, 0, 0, 0]` (floats get
+  `0.0`, 1–256 elements; initialisers and larger sizes are rejected)
 
 Deliberately rejected: pointers (`*` declarators), `struct`/`typedef` types, global
 variables — the parser fails with a typed `CError` instead of emitting wrong code.
@@ -72,7 +78,7 @@ blood check
 blood test --engine vm
 ```
 
-12 tests: exact `add` translation, while→loop, for→init/guard/body/post,
+15 tests: exact `add` translation, while→loop, for→init/guard/body/post,
 type mapping, if/else, suffix stripping, pointer + unsupported-type rejection,
 lexer token count, struct definition + zero-init local + member assignment,
 typedef alias expansion, anonymous struct typedef, `break`.
@@ -84,8 +90,8 @@ typedef alias expansion, anonymous struct typedef, `break`.
 
 ## Roadmap
 
-- enums, pointer-free arrays, `switch`, `continue`, global variables, comments preserved,
-  `#include`-free mode only.
+- `switch` → `match`, `continue`, global variables, array initialisers and returns,
+  comments preserved, `#include`-free mode only.
 
 ## License
 

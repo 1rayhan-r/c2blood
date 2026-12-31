@@ -1,6 +1,6 @@
 # STATUS
 
-Last verified: 2026-12-31, Blood 0.0.28, `blood check` clean, `blood test --engine vm` → 12/12 passed.
+Last verified: 2026-12-31, Blood 0.0.28, `blood check` clean, `blood test --engine vm` → 15/15 passed.
 
 ## Verified
 - `translate("int add(int a, int b) { return a + b; }")` is byte-exact:
@@ -21,8 +21,15 @@ Last verified: 2026-12-31, Blood 0.0.28, `blood check` clean, `blood test --engi
 - `typedef int myint;` alias expansion; `typedef struct { ... } Pair;` emits `pub struct Pair`; `typedef struct S Name;` alias.
 - `break;` statement; member access `p.x` emitted without spaces.
 
+## v0.3 (added)
+- `enum Name { A, B, C };` → `pub enum Name { A, B, C }` (exact single-line form); explicit values rejected.
+- Enum-typed params, returns and locals; zero local → first variant (`Color.RED`).
+- Bare enum constants inside expressions rewritten to `Enum.NAME` (covers `if (c == RED)` and `return GREEN`).
+- Fixed-size array locals `int a[4];` → `let a: [i32; 4] = [0, 0, 0, 0]`, `double b[2]` → `[0.0, 0.0]`; 1..256 elements; `a[0]`-style rejections for 0/300.
+- `if`/`else` bodies no longer emit a blank line (brace consumed directly instead of via emit_block).
+
 ## Not done yet
-- enums, arrays, switch, continue, globals, multi-file input, printf/stdio mapping.
+- switch → match, continue, globals, multi-file input, printf/stdio mapping, array returns.
 
 ## Pitfalls found (Blood 0.0.28)
 - Returning `c.toks[i]` is a *view* into the parameter and fails `view_escapes` — `.clone()`
