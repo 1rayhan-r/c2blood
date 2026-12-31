@@ -531,6 +531,65 @@ fn emit_for(mut c: Ctx, level: u64) fails { CError } {
     newline(mut c)
 }
 
+fn emit_switch(mut c: Ctx, level: u64) fails { CError } {
+    c.i += 1
+    expect(mut c, "(")?
+    indent(mut c, level)
+    put(mut c, "match ")
+    emit_expr(mut c, ")")?
+    expect(mut c, ")")?
+    expect(mut c, "{")?
+    put(mut c, " {")
+    newline(mut c)
+    loop {
+        if is_at(c, "}") { break }
+        if !(is_at(c, "case") || is_at(c, "default")) { fail CError.Unexpected { tok: c.toks[c.i].clone() } }
+        indent(mut c, level + 1)
+        let first_label: bool = true
+        loop {
+            if is_at(c, "default") {
+                c.i += 1
+                expect(mut c, ":")?
+                put(mut c, "_")
+                break
+            }
+            c.i += 1
+            if !first_label { put(mut c, " | ") }
+            emit_expr(mut c, ":")?
+            expect(mut c, ":")?
+            first_label = false
+            if !(is_at(c, "case") || is_at(c, "default")) { break }
+        }
+        put(mut c, " => {")
+        newline(mut c)
+        let closed: bool = false
+        loop {
+            if is_at(c, "}") { break }
+            if is_at(c, "case") || is_at(c, "default") { break }
+            if is_at(c, "break") {
+                c.i += 1
+                expect(mut c, ";")?
+                closed = true
+                break
+            }
+            if is_at(c, "return") {
+                emit_stmt(mut c, level + 2)?
+                closed = true
+                break
+            }
+            emit_stmt(mut c, level + 2)?
+        }
+        if !closed && !is_at(c, "}") { fail CError.UnsupportedType { tok: "fallthrough".clone() } }
+        indent(mut c, level + 1)
+        put(mut c, "}")
+        newline(mut c)
+    }
+    expect(mut c, "}")?
+    indent(mut c, level)
+    put(mut c, "}")
+    newline(mut c)
+}
+
 fn emit_stmt(mut c: Ctx, level: u64) fails { CError } {
     if is_at(c, "{") {
         emit_block(mut c, level)?
@@ -540,6 +599,7 @@ fn emit_stmt(mut c: Ctx, level: u64) fails { CError } {
     if is_at(c, "if") { emit_if(mut c, level)?; return }
     if is_at(c, "while") { emit_while(mut c, level)?; return }
     if is_at(c, "for") { emit_for(mut c, level)?; return }
+    if is_at(c, "switch") { emit_switch(mut c, level)?; return }
     if is_at(c, "break") {
         c.i += 1
         indent(mut c, level)

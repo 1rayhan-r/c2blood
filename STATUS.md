@@ -1,6 +1,6 @@
 # STATUS
 
-Last verified: 2026-12-31, Blood 0.0.28, `blood check` clean, `blood test --engine vm` → 15/15 passed.
+Last verified: 2026-12-31, Blood 0.0.28, `blood check` clean, `blood test --engine vm` → 18/18 passed.
 
 ## Verified
 - `translate("int add(int a, int b) { return a + b; }")` is byte-exact:
@@ -28,8 +28,14 @@ Last verified: 2026-12-31, Blood 0.0.28, `blood check` clean, `blood test --engi
 - Fixed-size array locals `int a[4];` → `let a: [i32; 4] = [0, 0, 0, 0]`, `double b[2]` → `[0.0, 0.0]`; 1..256 elements; `a[0]`-style rejections for 0/300.
 - `if`/`else` bodies no longer emit a blank line (brace consumed directly instead of via emit_block).
 
+## v0.4 (added)
+- `switch (x) { … }` → `match x { … }` at the same indentation; arms `PATTERN => { … }`.
+- Labels: integer / char / enum constants (rewritten to `Enum.NAME`), stacked `case A: case B:` → `A | B`, `default:` → `_`.
+- Arm terminators: `break;` (consumed, not emitted) or a `return …;` statement; `}` ends the last arm.
+- Fallthrough (a non-empty arm reaching the next `case`/`default` with no break/return) is rejected with `UnsupportedType { tok: "fallthrough" }`.
+
 ## Not done yet
-- switch → match, continue, globals, multi-file input, printf/stdio mapping, array returns.
+- continue, globals, multi-file input, printf/stdio mapping, array returns, `break` inside an `if` within a switch arm.
 
 ## Pitfalls found (Blood 0.0.28)
 - Returning `c.toks[i]` is a *view* into the parameter and fails `view_escapes` — `.clone()`

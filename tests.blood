@@ -120,3 +120,31 @@ test "arrays become fixed arrays with zero fill" {
     assert !accepts("int f(void) { int a[0]; return 0; }")
     assert !accepts("enum E { A = 1 };")
 }
+
+test "switch on an enum becomes match with qualified arms" {
+    let out = translate("enum Color { RED, GREEN, BLUE };\nint code(enum Color c) { switch (c) { case RED: return 1; case GREEN: return 2; default: return 0; } }")?
+    assert has(out, "match c {")
+    assert has(out, "Color.RED => {")
+    assert has(out, "Color.GREEN => {")
+    assert has(out, "return 1")
+    assert has(out, "return 2")
+    assert has(out, "_ => {")
+    assert has(out, "return 0")
+}
+
+test "switch with break arms, stacked labels and statement bodies" {
+    let out = translate("int f(int x) { int r = 0; switch (x) { case 1: r = 10; break; case 2: case 3: r = 20; break; default: r = 0; } return r; }")?
+    assert has(out, "match x {")
+    assert has(out, "1 => {")
+    assert has(out, "r = 10")
+    assert has(out, "2 | 3 => {")
+    assert has(out, "r = 20")
+    assert has(out, "_ => {")
+    assert has(out, "r = 0")
+    assert has(out, "return r")
+    assert !has(out, "break")
+}
+
+test "switch fallthrough is rejected" {
+    assert !accepts("int f(int x) { switch (x) { case 1: x = 2; case 2: break; } return x; }")
+}

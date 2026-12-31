@@ -17,6 +17,9 @@ Supported today:
   locals (`struct Point p;` → `let p: Point = Point { x: 0, y: 0 }`)
 - `typedef` aliases (`typedef int myint;`, `typedef struct { ... } Pair;`, `typedef struct S Name;`) — expanded at translation time
 - `break;` inside `while`/`for`
+- `switch (x) { case K: … break; case A: case B: … default: … }` → Blood `match x {`
+  with stacked labels joined by `|`, enum-constant cases rewritten (`case RED:` → `Color.RED`),
+  `default:` → `_`, `return` arms, and fallthrough rejected
 - `enum Name { A, B, C };` → `pub enum Name { A, B, C }`; enum-typed params, returns and
   locals (`enum Color c;` → `let c: Color = Color.RED`); bare constants in expressions
   are rewritten (`if (c == RED)` → `if c == Color.RED`, `return GREEN` → `return Color.GREEN`);
@@ -78,7 +81,7 @@ blood check
 blood test --engine vm
 ```
 
-15 tests: exact `add` translation, while→loop, for→init/guard/body/post,
+18 tests: exact `add` translation, while→loop, for→init/guard/body/post,
 type mapping, if/else, suffix stripping, pointer + unsupported-type rejection,
 lexer token count, struct definition + zero-init local + member assignment,
 typedef alias expansion, anonymous struct typedef, `break`.
@@ -90,8 +93,8 @@ typedef alias expansion, anonymous struct typedef, `break`.
 
 ## Roadmap
 
-- `switch` → `match`, `continue`, global variables, array initialisers and returns,
-  comments preserved, `#include`-free mode only.
+- `continue`, global variables, array initialisers and returns, `break` inside loops nested
+  in a `switch` arm, comments preserved, `#include`-free mode only.
 
 ## License
 
