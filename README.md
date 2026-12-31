@@ -2,6 +2,10 @@
 
 [![Written in Blood](https://raw.githubusercontent.com/build-on-blood/brand-kit/main/bob-brand-kit/badges/written-in-blood.svg)](https://github.com/build-on-blood/awesome-blood)
 
+<video src="media/c2blood-demo.mp4" poster="media/poster.png" controls muted width="540"></video>
+
+*20 s launch film (Remotion): a C `for` loop translated live to Blood — `total.c` → `total.blood` — then `blood check` and 18/18 VM tests.*
+
 A small **C → Blood source transpiler** written in Blood. It lexes C, parses a
 function-level C subset and emits compilable-shaped Blood source.
 
