@@ -13,6 +13,10 @@ Supported today:
   `for (init; cond; post)`, expression statements, function calls
 - expressions: arithmetic, comparison, logical, unary `!` / `-`, parentheses, calls
 - number suffix stripping (`10L` → `10`, `3.5f` → `3.5`)
+- `struct Name { type field; ... };` definitions; struct-typed parameters, returns and
+  locals (`struct Point p;` → `let p: Point = Point { x: 0, y: 0 }`)
+- `typedef` aliases (`typedef int myint;`, `typedef struct { ... } Pair;`, `typedef struct S Name;`) — expanded at translation time
+- `break;` inside `while`/`for`
 
 Deliberately rejected: pointers (`*` declarators), `struct`/`typedef` types, global
 variables — the parser fails with a typed `CError` instead of emitting wrong code.
@@ -28,6 +32,9 @@ variables — the parser fails with a typed `CError` instead of emitting wrong c
 | `while (c) body` | `loop { if !(c) { break } body }` |
 | `for (init; c; post) body` | `init; loop { if !(c) { break } body; post }` |
 | local `int s;` | `let s: i32 = 0` |
+| `struct Point { int x; int y; };` | `pub struct Point {` + `x: i32` + `y: i32` |
+| `struct Point p;` | `let p: Point = Point { x: 0, y: 0 }` |
+| `typedef int myint;` | alias → `i32` (not emitted) |
 
 ## Example
 
@@ -65,9 +72,10 @@ blood check
 blood test --engine vm
 ```
 
-8 tests: exact `add` translation, while→loop, for→init/guard/body/post,
+12 tests: exact `add` translation, while→loop, for→init/guard/body/post,
 type mapping, if/else, suffix stripping, pointer + unsupported-type rejection,
-lexer token count.
+lexer token count, struct definition + zero-init local + member assignment,
+typedef alias expansion, anonymous struct typedef, `break`.
 
 ## Layout
 
@@ -76,8 +84,8 @@ lexer token count.
 
 ## Roadmap
 
-- structs/enums/typedefs, pointer-free arrays, `switch`, `break`/`continue` in loops,
-  global variables, comments preserved, `#include`-free mode only.
+- enums, pointer-free arrays, `switch`, `continue`, global variables, comments preserved,
+  `#include`-free mode only.
 
 ## License
 

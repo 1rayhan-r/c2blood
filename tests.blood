@@ -67,3 +67,33 @@ fn has(h: str, needle: str) -> bool {
     }
     out
 }
+
+test "struct definition and typed local zero-init" {
+    let out = translate("struct Point { int x; int y; };\nstruct Point mk(int x) { struct Point p; p.x = x; p.y = 0; return p; }")?
+    assert has(out, "pub struct Point {")
+    assert has(out, "    x: i32")
+    assert has(out, "    y: i32")
+    assert has(out, "pub fn mk(x: i32) -> Point {")
+    assert has(out, "let p: Point = Point { x: 0, y: 0 }")
+    assert has(out, "p.x = x")
+    assert has(out, "return p")
+}
+
+test "typedef aliases expand" {
+    let out = translate("typedef int myint;\nmyint add2(myint a) { return a + 2; }")?
+    assert has(out, "pub fn add2(a: i32) -> i32")
+    assert !has(out, "myint")
+}
+
+test "anonymous struct typedef becomes a struct" {
+    let out = translate("typedef struct { int a; int b; } Pair;\nPair grab(Pair p) { return p; }")?
+    assert has(out, "pub struct Pair {")
+    assert has(out, "    a: i32")
+    assert has(out, "pub fn grab(p: Pair) -> Pair")
+}
+
+test "break is translated" {
+    let out = translate("int f(int n) { while (n > 0) { if (n == 3) { break; } n = n - 1; } return n; }")?
+    assert has(out, "break")
+    assert has(out, "if n == 3 {")
+}

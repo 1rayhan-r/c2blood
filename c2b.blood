@@ -14,7 +14,39 @@ pub enum CError {
     Unterminated { what: str },
 }
 
-struct Ctx { toks: Vec<str>, i: u64, out: std.bytes.Bytes, last: str }
+struct FieldDef { name: str, ty: str }
+
+struct StructDef { name: str, fields: Vec<FieldDef> }
+
+struct Alias { name: str, ty: str }
+
+struct Ctx { toks: Vec<str>, i: u64, out: std.bytes.Bytes, last: str, structs: Vec<StructDef>, aliases: Vec<Alias> }
+
+fn find_struct(ss: Vec<StructDef>, name: str) -> i64 {
+    let out: i64 = 0 - 1
+    let idx: u64 = 0
+    for sd in ss {
+        if out < 0 && sd.name == name { out = idx.to_i64() }
+        idx += 1
+    }
+    out
+}
+
+fn is_struct_name(ss: Vec<StructDef>, name: str) -> bool { find_struct(ss, name) >= 0 }
+
+fn find_alias(aa: Vec<Alias>, name: str) -> i64 {
+    let out: i64 = 0 - 1
+    let idx: u64 = 0
+    for a in aa {
+        if out < 0 && a.name == name { out = idx.to_i64() }
+        idx += 1
+    }
+    out
+}
+
+fn zero_of(ty: str) -> str {
+    if ty == "f32" || ty == "f64" { "0.0" } else { "0" }
+}
 
 fn slice(d: [u8], a: u64, b: u64) -> str fails { CError } {
     try { std.text.from_utf8_slice(d[a..b])? } catch { _ => fail CError.Unterminated { what: "utf8" } }
@@ -143,6 +175,12 @@ fn is_storage(c: Ctx) -> bool {
 
 /// Reads one C type (with qualifiers) and returns the Blood type text.
 fn read_type(mut c: Ctx) -> str fails { CError } {
+    if c.i < c.toks.len() {
+        let t0 = c.toks[c.i].clone()
+        let ai = find_alias(c.aliases, t0)
+        if ai >= 0 { c.i += 1; return c.aliases[ai.to_u64()].ty.clone() }
+        if is_struct_name(c.structs, t0) { c.i += 1; return t0 }
+    }
     let is_unsigned: bool = false
     let longs: u64 = 0
     let base: str = ""
@@ -222,7 +260,7 @@ fn emit_expr(mut c: Ctx, stop: str) fails { CError } {
             c.last = n
             first = false
         } else {
-            if !first && c.last != "(" && c.last != "" { c.out.push_byte(' ') }
+            if !first && c.last != "(" && c.last != "" && c.last != "." && t != "." { c.out.push_byte(' ') }
             c.out.push_str(t)
             c.last = t
             first = false
@@ -243,13 +281,20 @@ fn emit_block(mut c: Ctx, level: u64) fails { CError } {
 fn emit_decl(mut c: Ctx, level: u64) fails { CError } {
     indent(mut c, level)
     put(mut c, "let ")
-    let ty = read_type(mut c)?
+    let ty = if is_at(c, "struct") {
+        c.i += 1
+        let stn = take(mut c)?
+        if !is_struct_name(c.structs, stn) { fail CError.UnsupportedType { tok: stn } }
+        stn
+    } else {
+        read_type(mut c)?
+    }
     if is_at(c, "*") { fail CError.Pointer }
     if c.i >= c.toks.len() { fail CError.Unexpected { tok: "eof" } }
     let name = take(mut c)?
     put(mut c, name)
     put(mut c, ": ")
-    put(mut c, ty)
+    put(mut c, ty.clone())
     if is_at(c, "=") {
         c.i += 1
         put(mut c, " = ")
@@ -257,9 +302,30 @@ fn emit_decl(mut c: Ctx, level: u64) fails { CError } {
         expect(mut c, ";")?
     } else {
         expect(mut c, ";")?
-        put(mut c, " = 0")
+        put(mut c, " = ")
+        put(mut c, zero_value(c, ty))
     }
     newline(mut c)
+}
+
+/// Blood literal that zero-initialises a struct (or `0` for primitives).
+fn zero_value(c: Ctx, ty: str) -> str {
+    let si = find_struct(c.structs, ty)
+    if si < 0 { return zero_of(ty) }
+    let b = std.bytes.Bytes.new()
+    let sd = c.structs[si.to_u64()]
+    b.push_str(ty.clone())
+    b.push_str(" { ")
+    let first: bool = true
+    for f in sd.fields {
+        if !first { b.push_str(", ") }
+        b.push_str(f.name.clone())
+        b.push_str(": ")
+        b.push_str(zero_of(f.ty.clone()))
+        first = false
+    }
+    b.push_str(" }")
+    try { b.into_str()? } catch { _ => "0" }
 }
 
 fn emit_if(mut c: Ctx, level: u64) fails { CError } {
@@ -366,6 +432,14 @@ fn emit_stmt(mut c: Ctx, level: u64) fails { CError } {
     if is_at(c, "if") { emit_if(mut c, level)?; return }
     if is_at(c, "while") { emit_while(mut c, level)?; return }
     if is_at(c, "for") { emit_for(mut c, level)?; return }
+    if is_at(c, "break") {
+        c.i += 1
+        indent(mut c, level)
+        put(mut c, "break")
+        expect(mut c, ";")?
+        newline(mut c)
+        return
+    }
     if is_at(c, "return") {
         c.i += 1
         indent(mut c, level)
@@ -378,7 +452,7 @@ fn emit_stmt(mut c: Ctx, level: u64) fails { CError } {
         newline(mut c)
         return
     }
-    if starts_type(c) || is_storage(c) {
+    if starts_type(c) || is_storage(c) || is_at(c, "struct") {
         emit_decl(mut c, level)?
         return
     }
@@ -395,7 +469,14 @@ fn emit_fn(mut c: Ctx) fails { CError } {
         c.i += 1
     }
     if is_at(c, "*") { fail CError.Pointer }
-    let ty = read_type(mut c)?
+    let ty = if is_at(c, "struct") {
+        c.i += 1
+        let stn = take(mut c)?
+        if !is_struct_name(c.structs, stn) { fail CError.UnsupportedType { tok: stn } }
+        stn
+    } else {
+        read_type(mut c)?
+    }
     if c.i >= c.toks.len() { fail CError.Unexpected { tok: "eof" } }
     if is_at(c, "*") { fail CError.Pointer }
     if is_at(c, "(") { fail CError.Unexpected { tok: "(" } }
@@ -411,7 +492,14 @@ fn emit_fn(mut c: Ctx) fails { CError } {
             c.i += 1
             break
         } else {
-            let pty = read_type(mut c)?
+            let pty = if is_at(c, "struct") {
+                c.i += 1
+                let stn = take(mut c)?
+                if !is_struct_name(c.structs, stn) { fail CError.UnsupportedType { tok: stn } }
+                stn
+            } else {
+                read_type(mut c)?
+            }
             if is_at(c, "*") { fail CError.Pointer }
             let pname = take(mut c)?
             if nparams > 0 { put(mut c, ", ") }
@@ -435,13 +523,92 @@ fn emit_fn(mut c: Ctx) fails { CError } {
     newline(mut c)
 }
 
+fn print_struct(mut c: Ctx, name: str, fields: Vec<FieldDef>) {
+    put(mut c, "pub struct ")
+    put(mut c, name.clone())
+    put(mut c, " {")
+    newline(mut c)
+    for f in fields {
+        put(mut c, "    ")
+        put(mut c, f.name.clone())
+        put(mut c, ": ")
+        put(mut c, f.ty.clone())
+        newline(mut c)
+    }
+    put(mut c, "}")
+    newline(mut c)
+    newline(mut c)
+}
+
+fn parse_fields(mut c: Ctx) -> Vec<FieldDef> fails { CError } {
+    expect(mut c, "{")?
+    let fields: Vec<FieldDef> = []
+    loop {
+        if is_at(c, "}") { break }
+        if is_at(c, ";") {
+            c.i += 1
+        } else {
+            let fty = read_type(mut c)?
+            if is_at(c, "*") { fail CError.Pointer }
+            let fname = take(mut c)?
+            expect(mut c, ";")?
+            fields.push(FieldDef { name: fname, ty: fty })
+        }
+    }
+    expect(mut c, "}")?
+    fields
+}
+
+fn is_struct_def(c: Ctx) -> bool {
+    if c.i + 2 < c.toks.len() {
+        c.toks[c.i] == "struct" && c.toks[c.i + 2] == "{"
+    } else {
+        false
+    }
+}
+
+fn emit_struct(mut c: Ctx) fails { CError } {
+    c.i += 1
+    let name = take(mut c)?
+    if !is_at(c, "{") { fail CError.UnsupportedType { tok: name } }
+    let fields = parse_fields(mut c)?
+    if is_at(c, ";") { c.i += 1 }
+    print_struct(mut c, name.clone(), fields.clone())
+    c.structs.push(StructDef { name: name, fields: fields })
+}
+
+fn emit_typedef(mut c: Ctx) fails { CError } {
+    c.i += 1
+    if is_at(c, "struct") {
+        c.i += 1
+        if is_at(c, "{") {
+            let fields = parse_fields(mut c)?
+            let name = take(mut c)?
+            expect(mut c, ";")?
+            print_struct(mut c, name.clone(), fields.clone())
+            c.structs.push(StructDef { name: name.clone(), fields: fields })
+            c.aliases.push(Alias { name: name.clone(), ty: name })
+        } else {
+            let sname = take(mut c)?
+            let aname = take(mut c)?
+            expect(mut c, ";")?
+            c.aliases.push(Alias { name: aname, ty: sname })
+        }
+    } else {
+        let ty = read_type(mut c)?
+        let name = take(mut c)?
+        expect(mut c, ";")?
+        c.aliases.push(Alias { name: name, ty: ty })
+    }
+}
+
 /// Translates C source text into Blood source text.
 pub fn translate(src: str) -> str fails { CError } {
     let toks = lex(src)?
-    let ctx = Ctx { toks: toks, i: 0, out: std.bytes.Bytes.new(), last: "" }
+    let ctx = Ctx { toks: toks, i: 0, out: std.bytes.Bytes.new(), last: "", structs: [], aliases: [] }
     loop {
         if ctx.i >= ctx.toks.len() { break }
-        emit_fn(mut ctx)?
+        if is_struct_def(ctx) { emit_struct(mut ctx)? } else if is_at(ctx, "typedef") { emit_typedef(mut ctx)? } else { emit_fn(mut ctx)? }
     }
     try { ctx.out.into_str()? } catch { _ => "" }
 }

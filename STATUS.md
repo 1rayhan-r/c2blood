@@ -1,6 +1,6 @@
 # STATUS
 
-Last verified: 2026-12-31, Blood 0.0.28, `blood check` clean, `blood test --engine vm` → 8/8 passed.
+Last verified: 2026-12-31, Blood 0.0.28, `blood check` clean, `blood test --engine vm` → 12/12 passed.
 
 ## Verified
 - `translate("int add(int a, int b) { return a + b; }")` is byte-exact:
@@ -14,9 +14,15 @@ Last verified: 2026-12-31, Blood 0.0.28, `blood check` clean, `blood test --engi
 - pointers rejected (`int f(int *p)`), `struct` rejected; `accepts` true for valid input.
 - lexer: identifiers, numbers, two-char operators, comments skipped, token count.
 
+## v0.2 (added)
+- `struct Name { ... };` → `pub struct`; fields emitted in order.
+- Struct-typed local `struct Point p;` → `let p: Point = Point { x: 0, y: 0 }` (primitive fields zeroed).
+- Struct-typed params and return types; unknown struct names rejected (UnsupportedType).
+- `typedef int myint;` alias expansion; `typedef struct { ... } Pair;` emits `pub struct Pair`; `typedef struct S Name;` alias.
+- `break;` statement; member access `p.x` emitted without spaces.
+
 ## Not done yet
-- structs/enums/typedef, arrays, switch, break/continue, globals, multi-file input,
-  printf/stdio mapping.
+- enums, arrays, switch, continue, globals, multi-file input, printf/stdio mapping.
 
 ## Pitfalls found (Blood 0.0.28)
 - Returning `c.toks[i]` is a *view* into the parameter and fails `view_escapes` — `.clone()`
