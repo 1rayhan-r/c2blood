@@ -1,0 +1,7 @@
+namespace c2blood
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let src = "int add(int a, int b) { return a + b; }"
+    let out = try { translate(src)? } catch { _ => "error\n" }
+    std.sys.Stdio.write_out(out)?
+}

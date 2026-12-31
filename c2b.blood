@@ -1,0 +1,453 @@
+/// c2blood: a tiny C-subset to Blood source transpiler.
+/// Lexes C, parses declarations / statements / expressions and emits Blood code.
+/// Supported: int/long/short/char/unsigned/float/double/void, functions with
+/// parameters, locals, assignment, return, if/else, while, for, blocks, calls and
+/// arithmetic / comparison / logical expressions. Pointers and global variables are
+/// rejected with a CError.
+namespace c2blood
+
+@derive(std.Show)
+pub enum CError {
+    Unexpected { tok: str },
+    UnsupportedType { tok: str },
+    Pointer,
+    Unterminated { what: str },
+}
+
+struct Ctx { toks: Vec<str>, i: u64, out: std.bytes.Bytes, last: str }
+
+fn slice(d: [u8], a: u64, b: u64) -> str fails { CError } {
+    try { std.text.from_utf8_slice(d[a..b])? } catch { _ => fail CError.Unterminated { what: "utf8" } }
+}
+
+fn is_alpha(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn is_alnum(c: u8) -> bool { is_alpha(c) || is_digit(c) }
+
+fn is_two(a: u8, b: u8) -> bool {
+    (a == '=' && b == '=') || (a == '!' && b == '=') || (a == '<' && b == '=') || (a == '>' && b == '=')
+    || (a == '&' && b == '&') || (a == '|' && b == '|') || (a == '+' && b == '=') || (a == '-' && b == '=')
+    || (a == '*' && b == '=') || (a == '/' && b == '=') || (a == '-' && b == '>') || (a == '+' && b == '+')
+    || (a == '-' && b == '-') || (a == '&' && b == '=')
+}
+
+fn find_nl(d: [u8], from: u64, n: u64) -> u64 {
+    loop (j: u64 = from) {
+        if j >= n { break n }
+        if d[j] == '\n' { break j + 1 }
+        continue(j + 1)
+    }
+}
+
+fn lit_end(d: [u8], start: u64, n: u64, q: u8) -> u64 fails { CError } {
+    loop (j: u64 = start + 1) {
+        if j >= n { fail CError.Unterminated { what: "literal" } }
+        if d[j] == '\\' { continue(j + 2) }
+        if d[j] == q { break j + 1 }
+        continue(j + 1)
+    }
+}
+
+/// Splits C source into identifier, number, literal and punctuation tokens.
+pub fn lex(src: str) -> Vec<str> fails { CError } {
+    let out: Vec<str> = []
+    let d: [u8] = src
+    let n = d.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let c = d[i]
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' { continue(i + 1) }
+        if c == '/' && i + 1 < n && d[i + 1] == '/' { continue(find_nl(d, i, n)) }
+        if is_alpha(c) {
+            let j = loop (k: u64 = i) { if k < n && is_alnum(d[k]) { continue(k + 1) } else { break k } }
+            out.push(slice(d, i, j)?)
+            continue(j)
+        }
+        if is_digit(c) {
+            let j = loop (k: u64 = i) {
+                if k < n && (is_alnum(d[k]) || d[k] == '.' || d[k] == '_') { continue(k + 1) } else { break k }
+            }
+            out.push(slice(d, i, j)?)
+            continue(j)
+        }
+        if c == '"' || c == '\'' {
+            let j = lit_end(d, i, n, c)?
+            out.push(slice(d, i, j)?)
+            continue(j)
+        }
+        if i + 1 < n && is_two(c, d[i + 1]) {
+            out.push(slice(d, i, i + 2)?)
+            continue(i + 2)
+        }
+        out.push(slice(d, i, i + 1)?)
+        continue(i + 1)
+    }
+    out
+}
+
+fn is_at(c: Ctx, s: str) -> bool {
+    if c.i < c.toks.len() { c.toks[c.i] == s } else { false }
+}
+
+fn is_ident_at(c: Ctx, s: str) -> bool {
+    if c.i < c.toks.len() {
+        let t = c.toks[c.i].clone()
+        if t.len() > 0 { is_alpha(t.byte(0)) && s == t } else { false }
+    } else { false }
+}
+
+fn take(mut c: Ctx) -> str fails { CError } {
+    if c.i >= c.toks.len() { fail CError.Unexpected { tok: "eof" } }
+    let t = c.toks[c.i].clone()
+    c.i += 1
+    t
+}
+
+fn expect(mut c: Ctx, s: str) fails { CError } {
+    if !is_at(c, s) { fail CError.Unexpected { tok: c.toks[c.i].clone() } }
+    c.i += 1
+}
+
+fn put(mut c: Ctx, s: str) {
+    c.out.push_str(s)
+    c.last = s.clone()
+}
+
+fn put_sp(mut c: Ctx, s: str) {
+    // A space before s unless the last token was an opener or s is a closer/comma.
+    let tight = s == ")" || s == "," || s == ";" || c.last == "(" || c.last == "" || c.last == "!" || c.last == "!"
+    if !tight { c.out.push_byte(' ') }
+    c.out.push_str(s)
+    c.last = s.clone()
+}
+
+fn newline(mut c: Ctx) {
+    c.out.push_byte('\n')
+    c.last = ""
+}
+
+fn indent(mut c: Ctx, level: u64) {
+    for _ in 0..level * 4 {
+        c.out.push_byte(' ')
+    }
+}
+
+fn starts_type(c: Ctx) -> bool {
+    is_at(c, "int") || is_at(c, "long") || is_at(c, "short") || is_at(c, "char") || is_at(c, "unsigned")
+    || is_at(c, "signed") || is_at(c, "float") || is_at(c, "double") || is_at(c, "void")
+}
+
+fn is_storage(c: Ctx) -> bool {
+    is_at(c, "static") || is_at(c, "inline") || is_at(c, "const") || is_at(c, "register") || is_at(c, "extern")
+}
+
+/// Reads one C type (with qualifiers) and returns the Blood type text.
+fn read_type(mut c: Ctx) -> str fails { CError } {
+    let is_unsigned: bool = false
+    let longs: u64 = 0
+    let base: str = ""
+    loop {
+        if c.i >= c.toks.len() { break }
+        if is_at(c, "const") || is_at(c, "static") || is_at(c, "inline") { c.i += 1 } else if is_at(c, "unsigned") {
+            is_unsigned = true
+            c.i += 1
+        } else if is_at(c, "signed") {
+            c.i += 1
+        } else if is_at(c, "long") {
+            longs += 1
+            c.i += 1
+        } else if is_at(c, "int") || is_at(c, "char") || is_at(c, "short") || is_at(c, "float") || is_at(c, "double") || is_at(c, "void") {
+            let t = c.toks[c.i].clone()
+            c.i += 1
+            if t == "long" { longs += 1 } else { base = t.clone() }
+        } else { break }
+    }
+    if base == "" && longs > 0 { base = "long" }
+    if base == "" && is_unsigned { base = "int" }
+    if base == "void" {
+        if is_unsigned || longs > 0 { fail CError.UnsupportedType { tok: "void" } }
+        return "void"
+    }
+    if base == "int" {
+        if is_unsigned { return if longs > 0 { "u64" } else { "u32" } }
+        return if longs > 0 { "i64" } else { "i32" }
+    }
+    if base == "long" {
+        if is_unsigned { return "u64" }
+        return "i64"
+    }
+    if base == "short" { return if is_unsigned { "u16" } else { "i16" } }
+    if base == "char" { return if is_unsigned { "u8" } else { "i8" } }
+    if base == "float" { return "f32" }
+    if base == "double" { return "f64" }
+    fail CError.UnsupportedType { tok: "type" }
+}
+
+fn strip_num(t: str) -> str {
+    // Drop C suffixes (u, U, l, L, f, F) at the end of a number.
+    let mut_n: u64 = t.len()
+    loop {
+        if mut_n == 0 { break }
+        let ch = t.byte(mut_n - 1)
+        if ch == 'u' || ch == 'U' || ch == 'l' || ch == 'L' || ch == 'f' || ch == 'F' {
+            // only strip when the literal already has a digit before it
+            if mut_n > 1 { mut_n -= 1 } else { break }
+        } else { break }
+    }
+    let out = std.bytes.Bytes.new()
+    for k in 0..mut_n { out.push_byte(t.byte(k)) }
+    try { out.into_str()? } catch { _ => "" }
+}
+
+/// Copies expression tokens up to (not including) `stop`, spacing like source.
+/// Strips numeric suffixes and rejects `*` used as a pointer declarator.
+fn emit_expr(mut c: Ctx, stop: str) fails { CError } {
+    let first: bool = true
+    loop {
+        if c.i >= c.toks.len() { fail CError.Unexpected { tok: "eof" } }
+        if is_at(c, stop) { break }
+        let t = c.toks[c.i].clone()
+        c.i += 1
+        if t == "(" {
+            c.out.push_str("(")
+            c.last = "("
+            first = false
+        } else if t == ")" || t == "," || t == ";" {
+            c.out.push_str(t)
+            c.last = t
+        } else if t.len() > 0 && is_digit(t.byte(0)) {
+            let n = strip_num(t)
+            if !first && c.last != "(" && c.last != "" { c.out.push_byte(' ') }
+            c.out.push_str(n)
+            c.last = n
+            first = false
+        } else {
+            if !first && c.last != "(" && c.last != "" { c.out.push_byte(' ') }
+            c.out.push_str(t)
+            c.last = t
+            first = false
+        }
+    }
+}
+
+fn emit_block(mut c: Ctx, level: u64) fails { CError } {
+    expect(mut c, "{")?
+    newline(mut c)
+    loop {
+        if is_at(c, "}") { break }
+        emit_stmt(mut c, level + 1)?
+    }
+    expect(mut c, "}")?
+}
+
+fn emit_decl(mut c: Ctx, level: u64) fails { CError } {
+    indent(mut c, level)
+    put(mut c, "let ")
+    let ty = read_type(mut c)?
+    if is_at(c, "*") { fail CError.Pointer }
+    if c.i >= c.toks.len() { fail CError.Unexpected { tok: "eof" } }
+    let name = take(mut c)?
+    put(mut c, name)
+    put(mut c, ": ")
+    put(mut c, ty)
+    if is_at(c, "=") {
+        c.i += 1
+        put(mut c, " = ")
+        emit_expr(mut c, ";")?
+        expect(mut c, ";")?
+    } else {
+        expect(mut c, ";")?
+        put(mut c, " = 0")
+    }
+    newline(mut c)
+}
+
+fn emit_if(mut c: Ctx, level: u64) fails { CError } {
+    c.i += 1
+    indent(mut c, level)
+    put(mut c, "if ")
+    expect(mut c, "(")?
+    emit_expr(mut c, ")")?
+    expect(mut c, ")")?
+    put(mut c, " {")
+    newline(mut c)
+    if is_at(c, "{") { emit_block(mut c, level + 1)? } else { emit_stmt(mut c, level + 1)? }
+    indent(mut c, level)
+    put(mut c, "}")
+    if is_at(c, "else") {
+        c.i += 1
+        put(mut c, " else {")
+        newline(mut c)
+        if is_at(c, "if") { emit_if(mut c, level + 1)? } else if is_at(c, "{") { emit_block(mut c, level + 1)? } else { emit_stmt(mut c, level + 1)? }
+        indent(mut c, level)
+        put(mut c, "}")
+    }
+    newline(mut c)
+}
+
+fn emit_while(mut c: Ctx, level: u64) fails { CError } {
+    c.i += 1
+    indent(mut c, level)
+    put(mut c, "loop {")
+    newline(mut c)
+    indent(mut c, level + 1)
+    put(mut c, "if !(")
+    expect(mut c, "(")?
+    emit_expr(mut c, ")")?
+    expect(mut c, ")")?
+    put(mut c, ") { break }")
+    newline(mut c)
+    if is_at(c, "{") { emit_block(mut c, level + 1)? } else { emit_stmt(mut c, level + 1)? }
+    indent(mut c, level)
+    put(mut c, "}")
+    newline(mut c)
+}
+
+fn find_close_paren(c: Ctx) -> u64 {
+    loop (j: u64 = c.i, depth: u64 = 0) {
+        if j >= c.toks.len() { break j }
+        if c.toks[j] == "(" { continue(j + 1, depth + 1) }
+        if c.toks[j] == ")" {
+            if depth == 0 { break j }
+            continue(j + 1, depth - 1)
+        }
+        continue(j + 1, depth)
+    }
+}
+
+fn emit_for(mut c: Ctx, level: u64) fails { CError } {
+    c.i += 1
+    expect(mut c, "(")?
+    // init
+    if is_at(c, ";") {
+        c.i += 1
+    } else if starts_type(c) {
+        emit_decl(mut c, level)?
+    } else {
+        indent(mut c, level)
+        emit_expr(mut c, ";")?
+        expect(mut c, ";")?
+        newline(mut c)
+    }
+    // condition
+    indent(mut c, level)
+    put(mut c, "loop {")
+    newline(mut c)
+    indent(mut c, level + 1)
+    put(mut c, "if !(")
+    emit_expr(mut c, ";")?
+    expect(mut c, ";")?
+    put(mut c, ") { break }")
+    newline(mut c)
+    // the post clause comes before the body in the token stream: remember it
+    let pstart: u64 = c.i
+    let pend: u64 = find_close_paren(c)
+    c.i = pend + 1
+    // body
+    if is_at(c, "{") { emit_block(mut c, level + 1)? } else { emit_stmt(mut c, level + 1)? }
+    // post
+    let after_body: u64 = c.i
+    c.i = pstart
+    indent(mut c, level + 1)
+    emit_expr(mut c, ")")?
+    newline(mut c)
+    c.i = after_body
+    indent(mut c, level)
+    put(mut c, "}")
+    newline(mut c)
+}
+
+fn emit_stmt(mut c: Ctx, level: u64) fails { CError } {
+    if is_at(c, "{") {
+        emit_block(mut c, level)?
+        return
+    }
+    if is_at(c, ";") { c.i += 1; return }
+    if is_at(c, "if") { emit_if(mut c, level)?; return }
+    if is_at(c, "while") { emit_while(mut c, level)?; return }
+    if is_at(c, "for") { emit_for(mut c, level)?; return }
+    if is_at(c, "return") {
+        c.i += 1
+        indent(mut c, level)
+        put(mut c, "return")
+        if is_at(c, ";") { expect(mut c, ";")? } else {
+            put(mut c, " ")
+            emit_expr(mut c, ";")?
+            expect(mut c, ";")?
+        }
+        newline(mut c)
+        return
+    }
+    if starts_type(c) || is_storage(c) {
+        emit_decl(mut c, level)?
+        return
+    }
+    indent(mut c, level)
+    emit_expr(mut c, ";")?
+    expect(mut c, ";")?
+    newline(mut c)
+}
+
+fn emit_fn(mut c: Ctx) fails { CError } {
+    if is_at(c, ";") { c.i += 1; return }
+    let is_const: bool = is_at(c, "static") || is_at(c, "inline") || is_at(c, "const")
+    if is_const {
+        c.i += 1
+    }
+    if is_at(c, "*") { fail CError.Pointer }
+    let ty = read_type(mut c)?
+    if c.i >= c.toks.len() { fail CError.Unexpected { tok: "eof" } }
+    if is_at(c, "*") { fail CError.Pointer }
+    if is_at(c, "(") { fail CError.Unexpected { tok: "(" } }
+    let name = take(mut c)?
+    put(mut c, "pub fn ")
+    put(mut c, name)
+    put(mut c, "(")
+    expect(mut c, "(")?
+    let nparams: u64 = 0
+    loop {
+        if is_at(c, ")") { break }
+        if is_at(c, ",") { c.i += 1 } else if is_at(c, "void") {
+            c.i += 1
+            break
+        } else {
+            let pty = read_type(mut c)?
+            if is_at(c, "*") { fail CError.Pointer }
+            let pname = take(mut c)?
+            if nparams > 0 { put(mut c, ", ") }
+            put(mut c, pname)
+            put(mut c, ": ")
+            put(mut c, pty)
+            nparams += 1
+        }
+    }
+    expect(mut c, ")")?
+    put(mut c, ")")
+    if ty != "void" {
+        put(mut c, " -> ")
+        put(mut c, ty)
+    }
+    put(mut c, " {")
+    if !is_at(c, "{") { fail CError.Unexpected { tok: c.toks[c.i].clone() } }
+    emit_block(mut c, 0)?
+    put(mut c, "}")
+    newline(mut c)
+    newline(mut c)
+}
+
+/// Translates C source text into Blood source text.
+pub fn translate(src: str) -> str fails { CError } {
+    let toks = lex(src)?
+    let ctx = Ctx { toks: toks, i: 0, out: std.bytes.Bytes.new(), last: "" }
+    loop {
+        if ctx.i >= ctx.toks.len() { break }
+        emit_fn(mut ctx)?
+    }
+    try { ctx.out.into_str()? } catch { _ => "" }
+}
+
+/// True when `src` translates without errors.
+pub fn accepts(src: str) -> bool {
+    let r = try { translate(src)? } catch { _ => return false }
+    true
+}

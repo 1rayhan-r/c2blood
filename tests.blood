@@ -1,0 +1,69 @@
+namespace c2blood
+
+test "add: exact translation" {
+    let out = translate("int add(int a, int b) { return a + b; }")?
+    assert out == "pub fn add(a: i32, b: i32) -> i32 {\n    return a + b\n}\n\n"
+}
+
+test "while becomes a loop with a break guard" {
+    let out = translate("int sum(int n) { int s = 0; int i = 0; while (i < n) { s = s + i; i = i + 1; } return s; }")?
+    assert has(out, "loop {")
+    assert has(out, "if !(i < n) { break }")
+    assert has(out, "let s: i32 = 0")
+    assert has(out, "s = s + i")
+    assert has(out, "return s")
+}
+
+test "for becomes init, loop with guard, body and post" {
+    let out = translate("int total(void) { int s = 0; for (int i = 0; i < 10; i = i + 1) { s = s + i; } return s; }")?
+    assert has(out, "let i: i32 = 0")
+    assert has(out, "if !(i < 10) { break }")
+    assert has(out, "i = i + 1")
+    assert has(out, "return s")
+}
+
+test "types map to Blood widths" {
+    let out = translate("long f(unsigned int x) { return x; }")?
+    assert has(out, "f(x: u32) -> i64")
+    let out2 = translate("double g(short a, char c) { return 0; }")?
+    assert has(out2, "g(a: i16, c: i8) -> f64")
+}
+
+test "if/else and else-if translate" {
+    let out = translate("int m(int a, int b) { if (a > b) { return a; } else { return b; } }")?
+    assert has(out, "if a > b {")
+    assert has(out, "} else {")
+    assert has(out, "return a")
+    assert has(out, "return b")
+}
+
+test "number suffixes are stripped" {
+    let out = translate("int f(void) { return 10L; }")?
+    assert has(out, "return 10")
+}
+
+test "pointers and unknown types are rejected" {
+    assert accepts("int f(int p) { return p; }")
+    assert !accepts("int f(int *p) { return 0; }")
+    assert !accepts("int f(struct S s) { return 0; }")
+}
+
+test "lexer splits identifiers, numbers, operators and semicolons" {
+    let t = lex("int a = 1; // note\nb += 2;")?
+    assert t.len() == 9
+}
+
+/// Substring test (byte scan).
+fn has(h: str, needle: str) -> bool {
+    if needle.len() == 0 { return true }
+    if needle.len() > h.len() { return false }
+    let out: bool = false
+    for i in 0..h.len() - needle.len() + 1 {
+        let mut_m: bool = true
+        for k in 0..needle.len() {
+            if h.byte(i + k) != needle.byte(k) { mut_m = false }
+        }
+        if mut_m { out = true }
+    }
+    out
+}

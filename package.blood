@@ -1,0 +1,5 @@
+Package {
+    name: "c2blood"
+    version: "0.1.0"
+    entry: "c2blood.main"
+}
